@@ -19,13 +19,16 @@ export const isSafari = (() => {
 // fancy handling for timezone, not recommend to use it unless you know what's going on
 // i.e, calling isHoliday(holidays, new Date()) is checking if it was being a holiday at the moment of 8 hours ago
 const isHoliday = (holidays: string[], utcDate: Date): boolean => {
-  if (utcDate.getDay() === 0) return true;
+  if (utcDate.getUTCDay() === 0) return true;
   return holidays.includes(
     String(utcDate.getUTCFullYear()) +
       String(utcDate.getUTCMonth() + 1).padStart(2, "0") +
       String(utcDate.getUTCDate()).padStart(2, "0"),
   );
 };
+
+const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
 
 export const getUpcomingFerry = ({
   holidays,
@@ -42,47 +45,25 @@ export const getUpcomingFerry = ({
     return [];
   }
 
-  const getEta = (serviceFreq: Record<string, any>, date: Date): string[] =>
-    Object.keys(serviceFreq)
-      .sort((a, b) => (a < b ? -1 : 1))
-      .reduce((acc, tp) => {
-        const ferryTime = new Date(date.getTime());
-        ferryTime.setUTCHours(parseInt(tp.slice(0, 2), 10));
-        ferryTime.setUTCMinutes(parseInt(tp.slice(2), 10));
-        if (ferryTime >= date) {
-          acc.push(
-            String(ferryTime.getUTCFullYear()) +
-              "-" +
-              String(ferryTime.getUTCMonth() + 1).padStart(2, "0") +
-              "-" +
-              String(ferryTime.getUTCDate()).padStart(2, "0") +
-              "T" +
-              String(ferryTime.getUTCHours()).padStart(2, "0") +
-              ":" +
-              String(ferryTime.getUTCMinutes()).padStart(2, "0") +
-              ":00" +
-              ".000+08:00",
-          );
-        }
-        return acc;
-      }, [] as string[]);
-
-  // obtain all ETAs sampling for next 24 hours, fancy handling for timezone
-  const ret = Array(24)
-    .fill(0)
-    .reduce((acc, _, idx) => {
-      const refDate = new Date(date.getTime());
-      refDate.setUTCHours(refDate.getUTCHours() + 8 + idx);
-      for (let serviceKey in freq) {
-        if (isHoliday(holidays, refDate)) {
-          if (serviceDayMap[serviceKey][0] === "1") {
-            return acc.concat(getEta(freq[serviceKey], refDate));
-          }
-        } else if (serviceDayMap[serviceKey][refDate.getDay()]) {
-          return acc.concat(getEta(freq[serviceKey], refDate)).sort();
+  // read as UTC, these give Hong Kong wall time
+  const now = Math.floor(date.getTime() / MINUTE) * MINUTE + 8 * 60 * MINUTE;
+  const today = now - (now % DAY);
+  const ret = new Set<string>();
+  // sailings after midnight are listed under the day before, e.g. "2530"
+  for (const midnight of [today - DAY, today, today + DAY]) {
+    const day = new Date(midnight);
+    const weekday = isHoliday(holidays, day) ? 0 : day.getUTCDay();
+    for (const serviceKey in freq) {
+      if (serviceDayMap[serviceKey][weekday] !== "1") continue;
+      for (const tp in freq[serviceKey]) {
+        const minutes =
+          parseInt(tp.slice(0, 2), 10) * 60 + parseInt(tp.slice(2), 10);
+        const time = midnight + minutes * MINUTE;
+        if (time >= now && time < now + DAY) {
+          ret.add(new Date(time).toISOString().replace("Z", "+08:00"));
         }
       }
-      return acc;
-    }, [] as string[]);
-  return ([...new Set(ret)] as string[]).sort((a, b) => (a < b ? -1 : 1));
+    }
+  }
+  return [...ret].sort();
 };
